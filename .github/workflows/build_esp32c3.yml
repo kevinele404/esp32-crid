@@ -6,6 +6,8 @@ name: Build ESP32-C3 Firmware
 on:
   workflow_dispatch:
   push:
+    branches:
+      - enhanced-v1.1.3-c3
     tags:
       - 'v*'
 
@@ -34,11 +36,11 @@ jobs:
           set -e
           mkdir -p out
           # 分支名里可能带 /，替换掉以保持文件名合法
-          VER="${GITHUB_REF_NAME//\//-}"
-          cp build/crid-c3-full.bin                     "out/crid-esp32c3-${VER}-full.bin"
-          cp build/remoteid_scanner.bin                 "out/crid-esp32c3-${VER}-app.bin"
-          cp build/bootloader/bootloader.bin            "out/crid-esp32c3-${VER}-bootloader.bin"
-          cp build/partition_table/partition-table.bin  "out/crid-esp32c3-${VER}-partition-table.bin"
+          VER="v1.1.3-enhanced"
+          cp build/crid-c3-full.bin                     "out/crid-esp32c3-v1.1.3-enhanced-full.bin"
+          cp build/remoteid_scanner.bin                 "out/crid-esp32c3-v1.1.3-enhanced-app.bin"
+          cp build/bootloader/bootloader.bin            "out/crid-esp32c3-v1.1.3-enhanced-bootloader.bin"
+          cp build/partition_table/partition-table.bin  "out/crid-esp32c3-v1.1.3-enhanced-partition-table.bin"
           ls -lh out
 
       - name: Upload firmware artifacts
