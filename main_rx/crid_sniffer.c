@@ -343,7 +343,7 @@ esp_err_t crid_sniffer_init(void) {
     }
 
     g_stats.current_channel = SCAN_CHANNEL_MIN;
-    snprintf(err, sizeof(err), "Wi-Fi monitor mode enabled, promiscuous ON, scanning channels %d-%d", SCAN_CHANNEL_MIN, SCAN_CHANNEL_MAX);
+    snprintf(err, sizeof(err), "Wi-Fi monitor ON; scanning channels %d-%d", SCAN_CHANNEL_MIN, SCAN_CHANNEL_MAX);
     json_debug("RID_SNIFF", err);
 
     return ESP_OK;
