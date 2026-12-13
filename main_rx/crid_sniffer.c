@@ -106,7 +106,7 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
         if (decode_ret == 0) {
             uint8_t pack_buf[sizeof(ODID_MessagePack_encoded)];
             int pack_len = odid_message_build_pack(&uas_data, pack_buf, sizeof(pack_buf));
-            if (pack_len > 0 && pack_len <= (int)sizeof(((sniffer_msg_t *)0)->data)) {
+            if (pack_len > 0 && pack_len <= 255) {
                 sniffer_msg_t msg;
                 memset(&msg, 0, sizeof(msg));
                 memcpy(msg.src_mac, source_mac, sizeof(msg.src_mac));
