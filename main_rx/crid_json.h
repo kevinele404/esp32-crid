@@ -115,7 +115,9 @@ void json_status_report(uint32_t loop_minutes, uint32_t free_heap,
                         uint32_t beacons, float beacons_per_sec,
                         uint32_t rid_detections, float rid_per_sec,
                         uint32_t non_rid_vendor, float non_rid_per_sec,
-                        uint32_t queue_overflows, int active_uavs);
+                        uint32_t queue_overflows, int active_uavs,
+                        uint32_t rid_decode_successes, uint32_t rid_decode_failures,
+                        uint8_t current_channel, const uint32_t channel_mgmt[14]);
 
 /* ================================================================
  * JSON 构建函数 — UAV 相关

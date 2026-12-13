@@ -2,12 +2,11 @@
  * crid_sniffer.c — Wi-Fi Sniffer 模块 (稳定版)
  * 
  * 修复：
- *   - ISR 中使用 xQueueSendFromISR
+ *   - Wi-Fi promiscuous callback uses task-context queue API
  *   - decodeMessagePack 调用修正（正确指针）
  *   - 修正 ODID payload 偏移（跳过 Message Counter）
  *   - IE 遍历结构化跳转
  *   - 移除 ISR 中的日志
- *   - 使用 xTaskGetTickCountFromISR
  *   - 消除 type-limits 警告（直接赋值）
  */
 
@@ -38,9 +37,15 @@ static QueueHandle_t g_sniffer_queue = NULL;
 static sniffer_stats_t g_stats;
 static const char *TAG = "WIFI_SNIFFER";
 
-/* ---- 固定信道（需在项目配置中定义） ---- */
-#ifndef FIXED_CHANNEL
-#define FIXED_CHANNEL 6
+/* ---- 中国大陆 2.4GHz 信道轮询配置 ---- */
+#ifndef SCAN_CHANNEL_MIN
+#define SCAN_CHANNEL_MIN 1
+#endif
+#ifndef SCAN_CHANNEL_MAX
+#define SCAN_CHANNEL_MAX 13
+#endif
+#ifndef SCAN_CHANNEL_DWELL_MS
+#define SCAN_CHANNEL_DWELL_MS 300
 #endif
 
 /* ================================================================
@@ -71,16 +76,63 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     g_stats.mgmt_frames++;
 
     wifi_promiscuous_pkt_t *pkt = (wifi_promiscuous_pkt_t *)buf;
+    uint8_t rx_channel = pkt->rx_ctrl.channel;
+    if (rx_channel >= SCAN_CHANNEL_MIN && rx_channel <= SCAN_CHANNEL_MAX)
+        g_stats.channel_mgmt[rx_channel]++;
     uint16_t actual_len = pkt->rx_ctrl.sig_len;   // 不含 FCS
 
-    if (actual_len < 36) return;
+    if (actual_len < 24) return;
 
     wifi_mac_hdr_t *hdr = (wifi_mac_hdr_t *)pkt->payload;
 
     uint8_t type_field = (hdr->frame_ctrl & 0x0C) >> 2;
     uint8_t subtype    = (hdr->frame_ctrl & 0xF0) >> 4;
-    if (type_field != 0 || (subtype != 8 && subtype != 5)) return;
+    if (type_field != 0) return;
 
+    // NAN Remote ID Action Frame: Category 0x04 / Action 0x09 / OUI 50:6F:9A / Type 0x13.
+    if (subtype == 13) {
+        if (actual_len < 30) return;
+        const uint8_t *body = pkt->payload + 24;
+        if (body[0] != 0x04 || body[1] != 0x09 ||
+            body[2] != 0x50 || body[3] != 0x6F ||
+            body[4] != 0x9A || body[5] != 0x13) return;
+
+        g_stats.rid_detections++;
+        ODID_UAS_Data uas_data;
+        odid_initUasData(&uas_data);
+        char source_mac[6] = {0};
+        int decode_ret = odid_wifi_receive_message_pack_nan_action_frame(
+            &uas_data, source_mac, pkt->payload, actual_len);
+        if (decode_ret == 0) {
+            uint8_t pack_buf[sizeof(ODID_MessagePack_encoded)];
+            int pack_len = odid_message_build_pack(&uas_data, pack_buf, sizeof(pack_buf));
+            if (pack_len > 0 && pack_len <= 255) {
+                sniffer_msg_t msg;
+                memset(&msg, 0, sizeof(msg));
+                memcpy(msg.src_mac, source_mac, sizeof(msg.src_mac));
+                msg.rssi = pkt->rx_ctrl.rssi;
+                msg.channel = pkt->rx_ctrl.channel;
+                msg.timestamp_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+                msg.is_rid = true;
+                msg.msg_type = MSG_TYPE_RID;
+                msg.oui[0] = 0x50; msg.oui[1] = 0x6F; msg.oui[2] = 0x9A;
+                msg.oui_type = 0x13;
+                msg.has_vendor_ie = true;
+                memcpy(msg.data, pack_buf, (size_t)pack_len);
+                msg.data_len = (uint16_t)pack_len;
+                g_stats.rid_decode_successes++;
+                if (xQueueSend(g_sniffer_queue, &msg, 0) != pdTRUE) g_stats.queue_overflows++;
+            } else {
+                g_stats.rid_decode_failures++;
+            }
+        } else {
+            g_stats.rid_decode_failures++;
+        }
+        return;
+    }
+
+    if (subtype != 8 && subtype != 5) return;
+    if (actual_len < 36) return;
     if (subtype == 8) g_stats.beacon_count++;
 
     uint8_t *ie_ptr = pkt->payload + 36;
@@ -120,13 +172,14 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
                     int decode_ret = decodeMessagePack(&uas_data, (ODID_MessagePack_encoded *)odid_payload);
 
                     if (decode_ret >= 0) {
+                        g_stats.rid_decode_successes++;
                         sniffer_msg_t msg;
                         memset(&msg, 0, sizeof(msg));
 
                         memcpy(msg.src_mac, hdr->addr2, 6);
                         msg.rssi = pkt->rx_ctrl.rssi;
                         msg.channel = pkt->rx_ctrl.channel;
-                        msg.timestamp_ms = (uint32_t)(xTaskGetTickCountFromISR() * portTICK_PERIOD_MS);
+                        msg.timestamp_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
                         msg.is_rid = true;
                         msg.msg_type = MSG_TYPE_RID;
                         msg.oui[0] = oui0; msg.oui[1] = oui1; msg.oui[2] = oui2;
@@ -141,13 +194,11 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
                         memcpy(msg.data, odid_payload, copy_len);
                         msg.data_len = copy_len;
 
-                        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-                        if (xQueueSendFromISR(g_sniffer_queue, &msg, &xHigherPriorityTaskWoken) != pdTRUE) {
+                        if (xQueueSend(g_sniffer_queue, &msg, 0) != pdTRUE)
                             g_stats.queue_overflows++;
-                        }
-                        portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+                    } else {
+                        g_stats.rid_decode_failures++;
                     }
-                    // 解码失败不统计，避免干扰
                     break;  // 一个帧只应有一个 RID IE
                 } else {
                     g_stats.non_rid_vendor_ie++;
@@ -184,30 +235,32 @@ static void wifi_sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
             memcpy(msg.ssid, ssid, ssid_len);
             msg.ssid_len = ssid_len;
 
-            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-            if (xQueueSendFromISR(g_sniffer_queue, &msg, &xHigherPriorityTaskWoken) != pdTRUE) {
-                g_stats.queue_overflows++;
-            }
-            portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+            if (xQueueSend(g_sniffer_queue, &msg, 0) != pdTRUE) g_stats.queue_overflows++;
         }
     }
 }
 
-/* ---- 信道保持任务 ---- */
-static void channel_hold_task(void *pvParameter) {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Channel hold started, locked to channel %d", FIXED_CHANNEL);
+/* ---- 1～13 信道自动轮询任务 ---- */
+static void channel_scan_task(void *pvParameter) {
+    (void)pvParameter;
+    char msg[96];
+    snprintf(msg, sizeof(msg), "Wi-Fi channel scan started: CH%d-CH%d, dwell %d ms",
+             SCAN_CHANNEL_MIN, SCAN_CHANNEL_MAX, SCAN_CHANNEL_DWELL_MS);
     json_debug("RID_SNIFF", msg);
 
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
+    uint8_t channel = SCAN_CHANNEL_MIN;
     while (1) {
-        esp_err_t ret = esp_wifi_set_channel(FIXED_CHANNEL, WIFI_SECOND_CHAN_NONE);
-        if (ret != ESP_OK) {
-            snprintf(msg, sizeof(msg), "Failed to set channel %d: %s", FIXED_CHANNEL, esp_err_to_name(ret));
+        esp_err_t ret = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+        if (ret == ESP_OK) {
+            g_stats.current_channel = channel;
+        } else {
+            snprintf(msg, sizeof(msg), "Failed to set channel %u: %s",
+                     (unsigned)channel, esp_err_to_name(ret));
             json_warning("RID_SNIFF", msg);
         }
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        vTaskDelay(pdMS_TO_TICKS(SCAN_CHANNEL_DWELL_MS));
+        channel++;
+        if (channel > SCAN_CHANNEL_MAX) channel = SCAN_CHANNEL_MIN;
     }
 }
 
@@ -254,6 +307,20 @@ esp_err_t crid_sniffer_init(void) {
         return ret;
     }
 
+    wifi_country_t country = {
+        .cc = "CN",
+        .schan = SCAN_CHANNEL_MIN,
+        .nchan = SCAN_CHANNEL_MAX - SCAN_CHANNEL_MIN + 1,
+        .max_tx_power = 20,
+        .policy = WIFI_COUNTRY_POLICY_MANUAL,
+    };
+    ret = esp_wifi_set_country(&country);
+    if (ret != ESP_OK) {
+        snprintf(err, sizeof(err), "Set CN Wi-Fi country failed: %s", esp_err_to_name(ret));
+        json_error("RID_SNIFF", err);
+        return ret;
+    }
+
     esp_wifi_set_promiscuous_rx_cb(wifi_sniffer_cb);
 
     wifi_promiscuous_filter_t filter = {
@@ -268,20 +335,21 @@ esp_err_t crid_sniffer_init(void) {
         return ret;
     }
 
-    ret = esp_wifi_set_channel(FIXED_CHANNEL, WIFI_SECOND_CHAN_NONE);
+    ret = esp_wifi_set_channel(SCAN_CHANNEL_MIN, WIFI_SECOND_CHAN_NONE);
     if (ret != ESP_OK) {
-        snprintf(err, sizeof(err), "Set channel failed: %s", esp_err_to_name(ret));
+        snprintf(err, sizeof(err), "Set initial channel failed: %s", esp_err_to_name(ret));
         json_error("RID_SNIFF", err);
         return ret;
     }
 
-    snprintf(err, sizeof(err), "Wi-Fi monitor mode enabled, promiscuous ON, channel %d", FIXED_CHANNEL);
+    g_stats.current_channel = SCAN_CHANNEL_MIN;
+    snprintf(err, sizeof(err), "Wi-Fi monitor mode enabled, promiscuous ON, scanning channels %d-%d", SCAN_CHANNEL_MIN, SCAN_CHANNEL_MAX);
     json_debug("RID_SNIFF", err);
 
     return ESP_OK;
 }
 
-void crid_sniffer_start_channel_hold(void) {
-    xTaskCreate(channel_hold_task, "ch_hold",
+void crid_sniffer_start_channel_scan(void) {
+    xTaskCreate(channel_scan_task, "ch_scan",
                 CH_HOLD_TASK_STACK, NULL, CH_HOLD_TASK_PRIO, NULL);
 }

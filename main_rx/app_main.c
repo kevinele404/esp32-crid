@@ -146,6 +146,7 @@ static void parser_task(void *pvParameter) {
         bool was_new = (uav->msg_count == 0);
         uav->last_rssi = msg.rssi;
         uav->last_channel = msg.channel;
+        uav->last_seen_ms = esp_log_timestamp();
 
         // 记录 OUI 和传输/协议类型
         uav->oui[0] = msg.oui[0];
@@ -165,16 +166,15 @@ static void parser_task(void *pvParameter) {
         // 提取分层数据（供显示层使用）
         crid_parser_extract_layered(uav);
 
-        xSemaphoreGive(mutex);
-
-        // 新发现 UAV 时输出发现事件 + 完整更新
+        // JSON 输出直接读取 tracker 对象；保持互斥锁直到输出结束，
+        // 避免 monitor_task 清理超时条目时产生悬空指针或数据竞争。
         if (was_new && uav->basic_id.valid) {
             json_uav_discovery(uav);
         }
-        // 每次解码后输出完整解析数据
         if (uav->basic_id.valid) {
             json_uav_update(uav);
         }
+        xSemaphoreGive(mutex);
     }
 }
 
@@ -191,10 +191,16 @@ static void monitor_task(void *pvParameter) {
     uint32_t last_rid = 0;
     uint32_t last_beacons = 0;
     uint32_t last_non_rid = 0;
+    uint32_t last_report_ms = esp_log_timestamp();
+    static uint8_t half_minute_reports = 0;
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(60000));
-        loop_count++;
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        half_minute_reports++;
+        if (half_minute_reports >= 2) {
+            loop_count++;
+            half_minute_reports = 0;
+        }
 
         sniffer_stats_t *stats = crid_sniffer_get_stats();
         SemaphoreHandle_t mutex = crid_tracker_get_mutex();
@@ -206,11 +212,22 @@ static void monitor_task(void *pvParameter) {
         uint32_t beacons = stats->beacon_count;
         uint32_t non_rid = stats->non_rid_vendor_ie;
 
-        float pkt_rate = (total_pkts - last_packets) / 60.0f;
-        float mgmt_rate = (mgmt_pkts - last_mgmt) / 60.0f;
-        float beacon_rate = (beacons - last_beacons) / 60.0f;
-        float rid_rate = (rid_pkts - last_rid) / 60.0f;
-        float non_rid_rate = (non_rid - last_non_rid) / 60.0f;
+        uint32_t rid_decode_successes = stats->rid_decode_successes;
+        uint32_t rid_decode_failures = stats->rid_decode_failures;
+        uint8_t current_channel = stats->current_channel;
+        uint32_t channel_mgmt[14];
+        for (int ch = 0; ch < 14; ch++) channel_mgmt[ch] = stats->channel_mgmt[ch];
+
+        uint32_t now_ms = esp_log_timestamp();
+        uint32_t elapsed_ms = now_ms - last_report_ms;
+        if (elapsed_ms == 0) elapsed_ms = 1;
+        float rate_scale = 1000.0f / (float)elapsed_ms;
+        float pkt_rate = (total_pkts - last_packets) * rate_scale;
+        float mgmt_rate = (mgmt_pkts - last_mgmt) * rate_scale;
+        float beacon_rate = (beacons - last_beacons) * rate_scale;
+        float rid_rate = (rid_pkts - last_rid) * rate_scale;
+        float non_rid_rate = (non_rid - last_non_rid) * rate_scale;
+        last_report_ms = now_ms;
 
         last_packets = total_pkts;
         last_mgmt = mgmt_pkts;
@@ -243,7 +260,9 @@ static void monitor_task(void *pvParameter) {
                           beacons, beacon_rate,
                           rid_pkts, rid_rate,
                           non_rid, non_rid_rate,
-                          overflows, active);
+                          overflows, active,
+                          rid_decode_successes, rid_decode_failures,
+                          current_channel, channel_mgmt);
     }
 }
 
@@ -329,7 +348,7 @@ void app_main(void) {
         return;
     }
 
-    crid_sniffer_start_channel_hold();
+    crid_sniffer_start_channel_scan();
 
     // 8. 启动完成（调试流 → USB CDC）
     json_startup_banner(CRID_VERSION_STRING, CRID_BUILD_DATE, CRID_BUILD_TIME,

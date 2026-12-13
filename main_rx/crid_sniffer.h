@@ -30,9 +30,9 @@ sniffer_stats_t *crid_sniffer_get_stats(void);
 esp_err_t crid_sniffer_init(void);
 
 /**
- * 启动信道保持任务（锁定信道，防止漂移）
+ * 启动 1～13 信道自动轮询任务
  */
-void crid_sniffer_start_channel_hold(void);
+void crid_sniffer_start_channel_scan(void);
 
 #ifdef __cplusplus
 }
