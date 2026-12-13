@@ -260,25 +260,42 @@ void json_status_report(uint32_t loop_minutes, uint32_t free_heap,
                         uint32_t beacons, float beacons_per_sec,
                         uint32_t rid_detections, float rid_per_sec,
                         uint32_t non_rid_vendor, float non_rid_per_sec,
-                        uint32_t queue_overflows, int active_uavs) {
-    DATA_PRINTF("{\"evt\":\"%s\",\"ts\":%lu,\"loop_min\":%lu,"
-           "\"free_heap\":%lu,"
-           "\"total_pkts\":%lu,\"pkts_per_sec\":%.1f,"
-           "\"mgmt_frames\":%lu,\"mgmt_per_sec\":%.1f,"
-           "\"beacons\":%lu,\"beacons_per_sec\":%.1f,"
-           "\"rid_detections\":%lu,\"rid_per_sec\":%.1f,"
-           "\"non_rid_vendor\":%lu,\"non_rid_per_sec\":%.1f,"
-           "\"queue_overflows\":%lu,\"active_uavs\":%d}\n",
-           evt_name(JSON_EVT_STATUS),
-           (unsigned long)esp_log_timestamp(),
-           (unsigned long)loop_minutes,
-           (unsigned long)free_heap,
-           (unsigned long)total_pkts, pkts_per_sec,
-           (unsigned long)mgmt_frames, mgmt_per_sec,
-           (unsigned long)beacons, beacons_per_sec,
-           (unsigned long)rid_detections, rid_per_sec,
-           (unsigned long)non_rid_vendor, non_rid_per_sec,
-           (unsigned long)queue_overflows, active_uavs);
+                        uint32_t queue_overflows, int active_uavs,
+                        uint32_t rid_decode_successes, uint32_t rid_decode_failures,
+                        uint8_t current_channel, const uint32_t channel_mgmt[14]) {
+    char out[1024];
+    int n = snprintf(out, sizeof(out),
+        "{\"evt\":\"%s\",\"ts\":%lu,\"loop_min\":%lu,"
+        "\"free_heap\":%lu,"
+        "\"total_pkts\":%lu,\"pkts_per_sec\":%.1f,"
+        "\"mgmt_frames\":%lu,\"mgmt_per_sec\":%.1f,"
+        "\"beacons\":%lu,\"beacons_per_sec\":%.1f,"
+        "\"rid_detections\":%lu,\"rid_per_sec\":%.1f,"
+        "\"non_rid_vendor\":%lu,\"non_rid_per_sec\":%.1f,"
+        "\"queue_overflows\":%lu,\"active_uavs\":%d,"
+        "\"rid_decode_successes\":%lu,\"rid_decode_failures\":%lu,"
+        "\"scan_channel\":%u,\"channel_mgmt\":[",
+        evt_name(JSON_EVT_STATUS), (unsigned long)esp_log_timestamp(),
+        (unsigned long)loop_minutes, (unsigned long)free_heap,
+        (unsigned long)total_pkts, pkts_per_sec,
+        (unsigned long)mgmt_frames, mgmt_per_sec,
+        (unsigned long)beacons, beacons_per_sec,
+        (unsigned long)rid_detections, rid_per_sec,
+        (unsigned long)non_rid_vendor, non_rid_per_sec,
+        (unsigned long)queue_overflows, active_uavs,
+        (unsigned long)rid_decode_successes, (unsigned long)rid_decode_failures,
+        (unsigned)current_channel);
+    if (n < 0 || (size_t)n >= sizeof(out)) return;
+    size_t used = (size_t)n;
+    for (int ch = 1; ch <= 13; ch++) {
+        n = snprintf(out + used, sizeof(out) - used, "%s%lu",
+                     ch == 1 ? "" : ",",
+                     (unsigned long)(channel_mgmt ? channel_mgmt[ch] : 0));
+        if (n < 0 || (size_t)n >= sizeof(out) - used) return;
+        used += (size_t)n;
+    }
+    n = snprintf(out + used, sizeof(out) - used, "]}\n");
+    if (n > 0 && (size_t)n < sizeof(out) - used) data_write(out, used + (size_t)n);
 }
 
 /* ================================================================
