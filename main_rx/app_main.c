@@ -192,10 +192,16 @@ static void monitor_task(void *pvParameter) {
     uint32_t last_rid = 0;
     uint32_t last_beacons = 0;
     uint32_t last_non_rid = 0;
+    uint32_t last_report_ms = esp_log_timestamp();
+    static uint8_t half_minute_reports = 0;
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(60000));
-        loop_count++;
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        half_minute_reports++;
+        if (half_minute_reports >= 2) {
+            loop_count++;
+            half_minute_reports = 0;
+        }
 
         sniffer_stats_t *stats = crid_sniffer_get_stats();
         SemaphoreHandle_t mutex = crid_tracker_get_mutex();
@@ -207,11 +213,22 @@ static void monitor_task(void *pvParameter) {
         uint32_t beacons = stats->beacon_count;
         uint32_t non_rid = stats->non_rid_vendor_ie;
 
-        float pkt_rate = (total_pkts - last_packets) / 60.0f;
-        float mgmt_rate = (mgmt_pkts - last_mgmt) / 60.0f;
-        float beacon_rate = (beacons - last_beacons) / 60.0f;
-        float rid_rate = (rid_pkts - last_rid) / 60.0f;
-        float non_rid_rate = (non_rid - last_non_rid) / 60.0f;
+        uint32_t rid_decode_successes = stats->rid_decode_successes;
+        uint32_t rid_decode_failures = stats->rid_decode_failures;
+        uint8_t current_channel = stats->current_channel;
+        uint32_t channel_mgmt[14];
+        for (int ch = 0; ch < 14; ch++) channel_mgmt[ch] = stats->channel_mgmt[ch];
+
+        uint32_t now_ms = esp_log_timestamp();
+        uint32_t elapsed_ms = now_ms - last_report_ms;
+        if (elapsed_ms == 0) elapsed_ms = 1;
+        float rate_scale = 1000.0f / (float)elapsed_ms;
+        float pkt_rate = (total_pkts - last_packets) * rate_scale;
+        float mgmt_rate = (mgmt_pkts - last_mgmt) * rate_scale;
+        float beacon_rate = (beacons - last_beacons) * rate_scale;
+        float rid_rate = (rid_pkts - last_rid) * rate_scale;
+        float non_rid_rate = (non_rid - last_non_rid) * rate_scale;
+        last_report_ms = now_ms;
 
         last_packets = total_pkts;
         last_mgmt = mgmt_pkts;
@@ -244,7 +261,9 @@ static void monitor_task(void *pvParameter) {
                           beacons, beacon_rate,
                           rid_pkts, rid_rate,
                           non_rid, non_rid_rate,
-                          overflows, active);
+                          overflows, active,
+                          rid_decode_successes, rid_decode_failures,
+                          current_channel, channel_mgmt);
     }
 }
 
