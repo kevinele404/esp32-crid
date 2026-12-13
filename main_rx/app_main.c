@@ -166,16 +166,15 @@ static void parser_task(void *pvParameter) {
         // 提取分层数据（供显示层使用）
         crid_parser_extract_layered(uav);
 
-        xSemaphoreGive(mutex);
-
-        // 新发现 UAV 时输出发现事件 + 完整更新
+        // JSON 输出直接读取 tracker 对象；保持互斥锁直到输出结束，
+        // 避免 monitor_task 清理超时条目时产生悬空指针或数据竞争。
         if (was_new && uav->basic_id.valid) {
             json_uav_discovery(uav);
         }
-        // 每次解码后输出完整解析数据
         if (uav->basic_id.valid) {
             json_uav_update(uav);
         }
+        xSemaphoreGive(mutex);
     }
 }
 
