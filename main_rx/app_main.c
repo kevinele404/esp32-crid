@@ -146,6 +146,7 @@ static void parser_task(void *pvParameter) {
         bool was_new = (uav->msg_count == 0);
         uav->last_rssi = msg.rssi;
         uav->last_channel = msg.channel;
+        uav->last_seen_ms = esp_log_timestamp();
 
         // 记录 OUI 和传输/协议类型
         uav->oui[0] = msg.oui[0];
@@ -329,7 +330,7 @@ void app_main(void) {
         return;
     }
 
-    crid_sniffer_start_channel_hold();
+    crid_sniffer_start_channel_scan();
 
     // 8. 启动完成（调试流 → USB CDC）
     json_startup_banner(CRID_VERSION_STRING, CRID_BUILD_DATE, CRID_BUILD_TIME,
