@@ -367,3 +367,8 @@ GB 46750-2025 协议格式如下：
 在GB 46750-2025协议中，经纬度顺序为(经度|纬度)，而非传统(纬度|经度)顺序，项目代码中已正确处理此顺序差异。
 
 ---
+
+
+## ESP32-C3 V1.1.3 Enhanced
+
+当前增强版包含 NAN Action Frame Remote ID 解码、Wi-Fi 信道 1～13 自动轮询（每信道 300 ms）、每 30 秒状态 JSON 报告，以及解码成功/失败和信道统计。针对 ESP32-C3 4 MB Flash 的完整镜像由 `.github/workflows/build_esp32c3.yml` 构建，产物文件名为 `crid-esp32c3-v1.1.3-enhanced-full.bin`，完整镜像烧录地址为 `0x0`。请仅在 GitHub Actions 构建成功并取得产物后再烧录。
