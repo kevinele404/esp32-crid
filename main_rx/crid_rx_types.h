@@ -284,8 +284,12 @@ typedef struct {
 #define CH_HOLD_TASK_STACK      3072        // 信道保持任务栈大小
 #define CH_HOLD_TASK_PRIO       2           // 信道保持任务优先级
 
-// 锁定监听信道
-#define FIXED_CHANNEL           6
+// 中国大陆 2.4GHz Wi-Fi 监听范围：信道 1～13
+#define SCAN_CHANNEL_MIN        1
+#define SCAN_CHANNEL_MAX        13
+#define SCAN_CHANNEL_DWELL_MS   300
+// 启动横幅兼容字段：表示启动信道，不再代表固定监听信道
+#define FIXED_CHANNEL           SCAN_CHANNEL_MIN
 
 // 无人机超时时间 (毫秒)
 #define UAV_TIMEOUT_MS          300000      // 5 分钟
@@ -375,6 +379,10 @@ typedef struct {
     volatile uint32_t queue_overflows;
     volatile uint32_t non_rid_vendor_ie;   // 非 RID OUI 的 Vendor IE 计数
     volatile uint32_t beacon_count;         // Beacon 帧总数
+    volatile uint32_t rid_decode_successes; // RID MessagePack 解码成功次数
+    volatile uint32_t rid_decode_failures;  // RID MessagePack 解码失败次数
+    volatile uint32_t channel_mgmt[14];     // 各信道管理帧数量（索引1～13）
+    volatile uint8_t current_channel;       // 当前监听信道
 } sniffer_stats_t;
 
 #endif // CRID_RX_TYPES_H
